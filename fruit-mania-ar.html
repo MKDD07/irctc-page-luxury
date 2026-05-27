@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Fruit Mania AR</title>
+<link href="https://fonts.googleapis.com/css2?family=Boogaloo&family=Fredoka+One&family=Nunito:wght@700;900&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  :root {
+    --c-bg: #1a0a2e;
+    --c-blob1: #ff6b6b;
+    --c-blob2: #ffd93d;
+    --c-blob3: #6bcb77;
+    --c-blob4: #4d96ff;
+    --c-blob5: #ff6fe8;
+    --c-text-title: #fff;
+    --c-hud-bg: rgba(255,255,255,0.15);
+    --c-hud-border: rgba(255,255,255,0.3);
+    --c-score: #ffd93d;
+    --c-timer: #ff6b6b;
+    --c-glass-body: rgba(180,230,255,0.18);
+    --c-glass-shine: rgba(255,255,255,0.55);
+    --c-glass-border: rgba(180,230,255,0.5);
+    --c-juice-apple: #c0392b;
+    --c-juice-orange: #e67e22;
+    --c-juice-banana: #f1c40f;
+    --c-juice-grape: #8e44ad;
+    --c-juice-watermelon: #e74c3c;
+    --c-juice-strawberry: #e91e63;
+    --c-juice-mango: #ff9800;
+    --c-juice-kiwi: #4caf50;
+    --c-burst1: #ff6b6b;
+    --c-burst2: #ffd93d;
+    --c-burst3: #6bcb77;
+    --c-redeem-bg: linear-gradient(135deg,#ff6fe8,#ffd93d,#6bcb77);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; touch-action: none; }
+  body { overflow: hidden; background: #000; font-family: 'Nunito', sans-serif; width:100vw; height:100dvh; }
+
+  /* ===== LOADING ===== */
+  #loading {
+    position: fixed; inset: 0; z-index: 9999;
+    background: var(--c-bg);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+  }
+  .blob {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(18px);
+    opacity: 0.85;
+    transition: all 1.2s cubic-bezier(.77,0,.18,1);
+  }
+  .blob1 { width:160px;height:160px;background:var(--c-blob1);top:-60px;left:-60px; }
+  .blob2 { width:140px;height:140px;background:var(--c-blob2);top:-50px;right:-50px; }
+  .blob3 { width:150px;height:150px;background:var(--c-blob3);bottom:-60px;left:-60px; }
+  .blob4 { width:130px;height:130px;background:var(--c-blob4);bottom:-50px;right:-50px; }
+  .blob5 { width:120px;height:120px;background:var(--c-blob5);top:50%;left:50%;transform:translate(-200px,-180px); }
+  .blob.merge {
+    top:50% !important; left:50% !important; right:auto !important; bottom:auto !important;
+    transform: translate(-50%,-50%) !important;
+    width:220px !important; height:220px !important;
+    filter: blur(28px) !important;
+    opacity:1 !important;
+  }
+  #loading-title {
+    position:absolute; font-family:'Fredoka One',cursive;
+    font-size: clamp(2.2rem,8vw,4rem); letter-spacing:2px;
+    color:#fff; text-shadow: 0 0 30px #ffd93d, 0 4px 12px rgba(0,0,0,0.4);
+    opacity:0; transform:scale(0.7);
+    transition: opacity 0.7s ease, transform 0.7s cubic-bezier(.34,1.56,.64,1);
+    z-index:2; text-align:center; white-space:nowrap;
+  }
+  #loading-title.show { opacity:1; transform:scale(1); }
+  #loading.fade-out { animation: fadeOut 0.6s ease forwards; }
+  @keyframes fadeOut { to { opacity:0; pointer-events:none; } }
+
+  /* ===== GAME ===== */
+  #game { position:fixed; inset:0; display:none; }
+  #video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  #canvas { position:absolute; inset:0; width:100%; height:100%; }
+
+  /* HUD */
+  .hud {
+    position:absolute; top:16px;
+    background: var(--c-hud-bg);
+    backdrop-filter: blur(12px);
+    border: 1.5px solid var(--c-hud-border);
+    border-radius: 20px;
+    padding: 8px 18px;
+    display:flex; flex-direction:column; align-items:center;
+    gap:2px; z-index:10;
+    box-shadow: 0 4px 24px rgba(0,0,0,0.25);
+  }
+  #hud-score { left:12px; }
+  #hud-timer { right:12px; }
+  .hud-label { font-family:'Boogaloo',cursive; font-size:0.7rem; color:rgba(255,255,255,0.7); letter-spacing:1px; text-transform:uppercase; }
+  .hud-val-score { font-family:'Fredoka One',cursive; font-size:2rem; color:var(--c-score); line-height:1; text-shadow:0 2px 8px rgba(0,0,0,0.3); }
+  .hud-val-timer { font-family:'Fredoka One',cursive; font-size:2rem; color:var(--c-timer); line-height:1; text-shadow:0 2px 8px rgba(0,0,0,0.3); }
+
+  /* fruit popup */
+  #fruit-popup {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-80px);
+    font-size:4rem; z-index:20; pointer-events:none;
+    opacity:0; transition: opacity 0.15s;
+    filter: drop-shadow(0 4px 16px rgba(0,0,0,0.4));
+  }
+
+  /* burst particle */
+  .burst-particle {
+    position:absolute; border-radius:50%; pointer-events:none;
+    animation: burstAnim 0.55s ease-out forwards;
+    z-index:15;
+  }
+  @keyframes burstAnim {
+    0%   { transform: scale(1) translate(0,0); opacity:1; }
+    100% { transform: scale(0) translate(var(--tx),var(--ty)); opacity:0; }
+  }
+  .score-float {
+    position:absolute; font-family:'Fredoka One',cursive;
+    font-size:1.8rem; color:var(--c-score); pointer-events:none;
+    text-shadow:0 2px 8px rgba(0,0,0,0.5);
+    animation: floatUp 1s ease-out forwards;
+    z-index:16;
+  }
+  @keyframes floatUp {
+    0%   { opacity:1; transform:translateY(0) scale(1); }
+    100% { opacity:0; transform:translateY(-80px) scale(1.4); }
+  }
+
+  /* ===== END SCREEN ===== */
+  #endscreen {
+    position:fixed; inset:0; z-index:9998;
+    background: linear-gradient(160deg,#1a0a2e 0%,#0d1b4b 60%,#0a2e1a 100%);
+    display:none; flex-direction:column; align-items:center; justify-content:flex-start;
+    padding:20px 16px 0;
+    overflow-y:auto;
+  }
+  #endscreen h1 {
+    font-family:'Fredoka One',cursive;
+    font-size:clamp(2rem,8vw,3.2rem);
+    color:#fff; text-shadow:0 0 30px #ffd93d;
+    margin-bottom:4px; text-align:center;
+  }
+  #final-score-label {
+    font-family:'Boogaloo',cursive; color:rgba(255,255,255,0.7);
+    font-size:1.1rem; margin-bottom:16px;
+  }
+  #final-score-val {
+    font-family:'Fredoka One',cursive; font-size:3.5rem;
+    color:var(--c-score); text-shadow:0 0 24px #ffd93d;
+    margin-bottom:20px; line-height:1;
+  }
+
+  /* glass container */
+  #glass-wrap {
+    position:relative; width:200px; height:300px; margin:0 auto 20px;
+  }
+  #juice-fill {
+    position:absolute; bottom:14px; left:18px; right:18px;
+    border-radius:0 0 50px 50px;
+    transition: height 1.5s cubic-bezier(.22,1,.36,1);
+    height:0;
+    overflow:hidden;
+  }
+  #juice-canvas { width:100%; height:100%; display:block; }
+
+  /* redeem card */
+  #redeem-card {
+    background: var(--c-redeem-bg);
+    border-radius:24px; padding:18px 24px;
+    max-width:340px; width:100%; margin:0 auto 20px;
+    box-shadow: 0 8px 32px rgba(255,107,107,0.3);
+    text-align:center; position:relative; overflow:hidden;
+  }
+  #redeem-card::before {
+    content:''; position:absolute; inset:0;
+    background:rgba(255,255,255,0.12); border-radius:24px;
+    pointer-events:none;
+  }
+  .redeem-title {
+    font-family:'Fredoka One',cursive; font-size:1.4rem; color:#fff;
+    text-shadow:0 2px 8px rgba(0,0,0,0.2); margin-bottom:4px;
+  }
+  .redeem-sub {
+    font-family:'Nunito',sans-serif; font-size:0.85rem; color:rgba(255,255,255,0.9);
+    margin-bottom:12px;
+  }
+  .redeem-code {
+    background:rgba(255,255,255,0.9); border-radius:12px;
+    padding:8px 16px; font-family:'Fredoka One',cursive;
+    font-size:1.6rem; color:#e91e63; letter-spacing:4px;
+    display:inline-block; box-shadow:0 2px 12px rgba(0,0,0,0.15);
+  }
+  .redeem-emoji { font-size:2.5rem; display:block; margin-bottom:6px; }
+
+  #play-again {
+    background:linear-gradient(135deg,#ff6b6b,#ffd93d);
+    border:none; border-radius:50px; padding:14px 40px;
+    font-family:'Fredoka One',cursive; font-size:1.4rem; color:#fff;
+    cursor:pointer; box-shadow:0 6px 24px rgba(255,107,107,0.4);
+    margin-bottom:24px;
+    transition: transform 0.15s, box-shadow 0.15s;
+    text-shadow:0 2px 6px rgba(0,0,0,0.2);
+  }
+  #play-again:active { transform:scale(0.95); box-shadow:0 2px 12px rgba(255,107,107,0.3); }
+
+  /* stars bg end */
+  .star { position:absolute; border-radius:50%; background:#fff; animation:twinkle 2s infinite; }
+  @keyframes twinkle { 0%,100%{opacity:0.3} 50%{opacity:1} }
+
+  /* no camera fallback */
+  #nocam {
+    position:absolute; inset:0; background:linear-gradient(160deg,#1a0a2e,#0d2b4b);
+    display:flex; align-items:center; justify-content:center;
+    color:rgba(255,255,255,0.7); font-family:'Boogaloo',cursive;
+    font-size:1.2rem; text-align:center; padding:32px; z-index:5;
+  }
+</style>
+</head>
+<body>
+
+<!-- LOADING -->
+<div id="loading">
+  <div class="blob blob1" id="b1"></div>
+  <div class="blob blob2" id="b2"></div>
+  <div class="blob blob3" id="b3"></div>
+  <div class="blob blob4" id="b4"></div>
+  <div class="blob blob5" id="b5"></div>
+  <div id="loading-title">🍉 Fruit Mania! 🍊</div>
+</div>
+
+<!-- GAME -->
+<div id="game">
+  <div id="nocam">📷 Camera not available.<br>Tap fruits on the screen!</div>
+  <video id="video" autoplay muted playsinline></video>
+  <canvas id="canvas"></canvas>
+
+  <div class="hud" id="hud-score">
+    <div class="hud-label">Score</div>
+    <div class="hud-val-score" id="score-display">0</div>
+  </div>
+  <div class="hud" id="hud-timer">
+    <div class="hud-label">Time</div>
+    <div class="hud-val-timer" id="timer-display">60</div>
+  </div>
+
+  <div id="fruit-popup"></div>
+</div>
+
+<!-- END SCREEN -->
+<div id="endscreen">
+  <h1>🎉 Game Over! 🎉</h1>
+  <div id="final-score-label">Your Score</div>
+  <div id="final-score-val">0</div>
+
+  <div id="glass-wrap">
+    <svg id="glass-svg" viewBox="0 0 200 300" width="200" height="300" xmlns="http://www.w3.org/2000/svg" style="position:absolute;top:0;left:0;">
+      <defs>
+        <filter id="glassBlur">
+          <feGaussianBlur stdDeviation="2.5" result="blur"/>
+          <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+        </filter>
+        <linearGradient id="glassGrad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="rgba(180,230,255,0.35)"/>
+          <stop offset="40%" stop-color="rgba(255,255,255,0.55)"/>
+          <stop offset="100%" stop-color="rgba(180,230,255,0.2)"/>
+        </linearGradient>
+        <clipPath id="glassClip">
+          <path d="M30 20 L170 20 L155 285 Q100 300 45 285 Z"/>
+        </clipPath>
+        <linearGradient id="juiceGrad" x1="0" y1="0" x2="1" y2="1" id="juiceGradient">
+          <stop id="juice-stop1" offset="0%" stop-color="#ff6b6b"/>
+          <stop id="juice-stop2" offset="50%" stop-color="#ffd93d"/>
+          <stop id="juice-stop3" offset="100%" stop-color="#6bcb77"/>
+        </linearGradient>
+        <filter id="juiceBlur">
+          <feGaussianBlur stdDeviation="1.5"/>
+        </filter>
+      </defs>
+      <!-- juice fill inside glass -->
+      <g clip-path="url(#glassClip)">
+        <rect id="juice-rect" x="30" y="285" width="140" height="0" fill="url(#juiceGradient)" rx="8"/>
+        <!-- bubbles -->
+        <circle class="bubble" cx="60" cy="260" r="4" fill="rgba(255,255,255,0.4)" id="bub1"/>
+        <circle class="bubble" cx="110" cy="240" r="3" fill="rgba(255,255,255,0.35)" id="bub2"/>
+        <circle class="bubble" cx="145" cy="255" r="5" fill="rgba(255,255,255,0.3)" id="bub3"/>
+      </g>
+      <!-- glass body -->
+      <path d="M30 20 L170 20 L155 285 Q100 300 45 285 Z" fill="rgba(180,230,255,0.12)" stroke="rgba(180,230,255,0.5)" stroke-width="2" filter="url(#glassBlur)"/>
+      <!-- shine left -->
+      <path d="M42 35 L52 270 Q46 278 40 270 L30 35 Z" fill="rgba(255,255,255,0.22)" rx="4"/>
+      <!-- shine right -->
+      <path d="M158 35 L150 80" stroke="rgba(255,255,255,0.5)" stroke-width="4" stroke-linecap="round"/>
+      <!-- rim -->
+      <path d="M28 20 L172 20" stroke="rgba(255,255,255,0.6)" stroke-width="3" stroke-linecap="round"/>
+      <!-- top glass edge highlight -->
+      <ellipse cx="100" cy="20" rx="70" ry="8" fill="rgba(255,255,255,0.1)" stroke="rgba(255,255,255,0.3)" stroke-width="1.5"/>
+      <!-- Refraction -->
+      <path d="M30 20 L170 20 L155 285 Q100 300 45 285 Z" fill="url(#glassGrad)" opacity="0.45"/>
+    </svg>
+  </div>
+
+  <button id="play-again" onclick="restartGame()">🔄 Play Again!</button>
+
+  <div id="redeem-card">
+    <span class="redeem-emoji">🥤</span>
+    <div class="redeem-title">Yay! You earned a treat!</div>
+    <div class="redeem-sub" id="redeem-msg">Scan this code to get your yummy reward!</div>
+    <div class="redeem-code" id="redeem-code">FRUIT25</div>
+  </div>
+</div>
+
+<script>
+// ============================================================
+//  LOADING
+// ============================================================
+const blobs = ['b1','b2','b3','b4','b5'];
+setTimeout(() => {
+  blobs.forEach(id => document.getElementById(id).classList.add('merge'));
+}, 600);
+setTimeout(() => {
+  document.getElementById('loading-title').classList.add('show');
+}, 1900);
+setTimeout(() => {
+  document.getElementById('loading').classList.add('fade-out');
+  setTimeout(() => {
+    document.getElementById('loading').style.display = 'none';
+    startGame();
+  }, 650);
+}, 3400);
+
+// ============================================================
+//  GAME STATE
+// ============================================================
+const FRUITS = [
+  { emoji:'🍎', name:'apple',       points:10, color:'#e74c3c' },
+  { emoji:'🍊', name:'orange',      points:15, color:'#e67e22' },
+  { emoji:'🍋', name:'lemon',       points:12, color:'#f1c40f' },
+  { emoji:'🍇', name:'grape',       points:20, color:'#8e44ad' },
+  { emoji:'🍉', name:'watermelon',  points:18, color:'#e74c3c' },
+  { emoji:'🍓', name:'strawberry',  points:14, color:'#e91e63' },
+  { emoji:'🥭', name:'mango',       points:16, color:'#ff9800' },
+  { emoji:'🥝', name:'kiwi',        points:13, color:'#4caf50' },
+];
+
+const BURST_COLORS = [
+  '#ff6b6b','#ffd93d','#6bcb77','#4d96ff','#ff6fe8','#fff','#ffa07a','#b8e994'
+];
+
+let score = 0;
+let timeLeft = 60;
+let timerInterval = null;
+let fruits = [];
+let gameRunning = false;
+let gyroX = 0, gyroY = 0;
+let lastSpawnTime = 0;
+let spawnInterval = 2800;
+
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+function resizeCanvas() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// ============================================================
+//  CAMERA
+// ============================================================
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal:'environment' }, width:{ideal:1280}, height:{ideal:720} }
+    });
+    const video = document.getElementById('video');
+    video.srcObject = stream;
+    document.getElementById('nocam').style.display = 'none';
+  } catch(e) {
+    console.log('No camera:', e);
+  }
+}
+
+// ============================================================
+//  GYROSCOPE
+// ============================================================
+function initGyro() {
+  if (window.DeviceOrientationEvent) {
+    if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+      // iOS 13+
+      canvas.addEventListener('touchstart', async () => {
+        try { await DeviceOrientationEvent.requestPermission(); } catch(e){}
+      }, { once: true });
+    }
+    window.addEventListener('deviceorientation', e => {
+      gyroX = (e.gamma || 0) / 90;  // -1 to 1
+      gyroY = (e.beta  || 0) / 90;
+    });
+  }
+}
+
+// ============================================================
+//  FRUIT MANAGEMENT
+// ============================================================
+function spawnFruits() {
+  const count = Math.floor(Math.random() * 6) + 2; // 2-8 but max 8 visible
+  const currentCount = fruits.filter(f => f.alive).length;
+  const toSpawn = Math.min(count, 8 - currentCount);
+  for (let i = 0; i < toSpawn; i++) {
+    const f = FRUITS[Math.floor(Math.random() * FRUITS.length)];
+    const size = 48 + Math.random() * 28;
+    const margin = size + 20;
+    fruits.push({
+      id: Date.now() + Math.random(),
+      emoji: f.emoji,
+      points: f.points,
+      color: f.color,
+      x: margin + Math.random() * (canvas.width - margin * 2),
+      y: margin + Math.random() * (canvas.height - margin * 2 - 120) + 60,
+      size,
+      baseX: 0,
+      baseY: 0,
+      wobble: Math.random() * Math.PI * 2,
+      wobbleSpeed: 0.04 + Math.random() * 0.04,
+      alive: true,
+      opacity: 0,
+      scale: 0.3,
+      appearing: true,
+      shadow: Math.random() * 8 + 4,
+    });
+  }
+}
+
+function removeFruit(id) {
+  fruits = fruits.filter(f => f.id !== id);
+}
+
+// ============================================================
+//  RENDER LOOP
+// ============================================================
+function render(ts) {
+  if (!gameRunning) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // subtle ground plane indicator
+  const gradH = ctx.createLinearGradient(0, canvas.height*0.7, 0, canvas.height);
+  gradH.addColorStop(0, 'rgba(255,255,255,0)');
+  gradH.addColorStop(1, 'rgba(255,255,255,0.07)');
+  ctx.fillStyle = gradH;
+  ctx.fillRect(0, canvas.height*0.7, canvas.width, canvas.height*0.3);
+
+  // draw fruits
+  ctx.save();
+  for (const f of fruits) {
+    if (!f.alive) continue;
+
+    // appear animation
+    if (f.appearing) {
+      f.opacity = Math.min(1, f.opacity + 0.06);
+      f.scale = Math.min(1, f.scale + 0.07);
+      if (f.opacity >= 1) f.appearing = false;
+    }
+
+    f.wobble += f.wobbleSpeed;
+    const wobbleX = Math.sin(f.wobble) * 3 + gyroX * 12;
+    const wobbleY = Math.cos(f.wobble * 0.7) * 2 + gyroY * 8;
+
+    ctx.save();
+    ctx.globalAlpha = f.opacity;
+    ctx.translate(f.x + wobbleX, f.y + wobbleY);
+    ctx.scale(f.scale, f.scale);
+
+    // shadow
+    ctx.shadowColor = 'rgba(0,0,0,0.4)';
+    ctx.shadowBlur = f.shadow;
+    ctx.shadowOffsetY = 6;
+
+    // draw emoji
+    ctx.font = `${f.size}px serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(f.emoji, 0, 0);
+
+    // subtle glow ring
+    ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    ctx.beginPath();
+    ctx.arc(0, f.size * 0.1, f.size * 0.52, 0, Math.PI * 2);
+    ctx.strokeStyle = f.color + '55';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+  ctx.restore();
+
+  requestAnimationFrame(render);
+}
+
+// ============================================================
+//  TAP HANDLER
+// ============================================================
+canvas.addEventListener('touchstart', handleTap, { passive: false });
+canvas.addEventListener('mousedown', handleTap);
+
+function handleTap(e) {
+  e.preventDefault();
+  if (!gameRunning) return;
+  const rect = canvas.getBoundingClientRect();
+  let cx, cy;
+  if (e.touches) {
+    cx = e.touches[0].clientX - rect.left;
+    cy = e.touches[0].clientY - rect.top;
+  } else {
+    cx = e.clientX - rect.left;
+    cy = e.clientY - rect.top;
+  }
+
+  for (let i = fruits.length - 1; i >= 0; i--) {
+    const f = fruits[i];
+    if (!f.alive) continue;
+    const wobbleX = Math.sin(f.wobble) * 3 + gyroX * 12;
+    const wobbleY = Math.cos(f.wobble * 0.7) * 2 + gyroY * 8;
+    const dx = cx - (f.x + wobbleX);
+    const dy = cy - (f.y + wobbleY);
+    if (Math.sqrt(dx*dx+dy*dy) < f.size * 0.6) {
+      burstFruit(f, cx, cy);
+      break;
+    }
+  }
+}
+
+function burstFruit(f, cx, cy) {
+  f.alive = false;
+  score += f.points;
+  document.getElementById('score-display').textContent = score;
+
+  // show emoji popup center
+  const popup = document.getElementById('fruit-popup');
+  popup.textContent = f.emoji;
+  popup.style.opacity = '1';
+  setTimeout(() => { popup.style.opacity = '0'; }, 600);
+
+  // score float
+  const sf = document.createElement('div');
+  sf.className = 'score-float';
+  sf.textContent = '+' + f.points;
+  sf.style.left = cx + 'px';
+  sf.style.top = cy + 'px';
+  document.getElementById('game').appendChild(sf);
+  setTimeout(() => sf.remove(), 1000);
+
+  // burst particles
+  const count = 14;
+  for (let i = 0; i < count; i++) {
+    const p = document.createElement('div');
+    p.className = 'burst-particle';
+    const angle = (i / count) * Math.PI * 2;
+    const dist = 40 + Math.random() * 60;
+    const size = 8 + Math.random() * 14;
+    p.style.cssText = `
+      left:${cx}px; top:${cy}px;
+      width:${size}px; height:${size}px;
+      background:${BURST_COLORS[Math.floor(Math.random()*BURST_COLORS.length)]};
+      --tx:${Math.cos(angle)*dist}px;
+      --ty:${Math.sin(angle)*dist}px;
+      animation-duration:${0.4+Math.random()*0.3}s;
+    `;
+    document.getElementById('game').appendChild(p);
+    setTimeout(() => p.remove(), 900);
+  }
+
+  // remove from list
+  fruits = fruits.filter(fv => fv.id !== f.id);
+
+  // respawn if low
+  setTimeout(() => {
+    if (gameRunning && fruits.filter(f=>f.alive).length < 2) spawnFruits();
+  }, 800);
+}
+
+// ============================================================
+//  TIMER (actual seconds)
+// ============================================================
+function startTimer() {
+  const endTime = Date.now() + 60000;
+  timerInterval = setInterval(() => {
+    const remaining = Math.max(0, Math.ceil((endTime - Date.now()) / 1000));
+    timeLeft = remaining;
+    const el = document.getElementById('timer-display');
+    el.textContent = remaining;
+    el.style.color = remaining <= 10 ? '#ff2020' : 'var(--c-timer)';
+    if (remaining === 0) { clearInterval(timerInterval); endGame(); }
+  }, 250);
+}
+
+// ============================================================
+//  SPAWN LOOP
+// ============================================================
+function spawnLoop() {
+  if (!gameRunning) return;
+  if (fruits.filter(f=>f.alive).length < 3) spawnFruits();
+  setTimeout(spawnLoop, spawnInterval);
+}
+
+// ============================================================
+//  START / END
+// ============================================================
+function startGame() {
+  score = 0; timeLeft = 60; fruits = []; gameRunning = false;
+  document.getElementById('game').style.display = 'block';
+  document.getElementById('endscreen').style.display = 'none';
+  document.getElementById('score-display').textContent = '0';
+  document.getElementById('timer-display').textContent = '60';
+  startCamera();
+  initGyro();
+  setTimeout(() => {
+    gameRunning = true;
+    spawnFruits();
+    spawnLoop();
+    startTimer();
+    requestAnimationFrame(render);
+  }, 400);
+}
+
+function endGame() {
+  gameRunning = false;
+  document.getElementById('game').style.display = 'none';
+  document.getElementById('endscreen').style.display = 'flex';
+  document.getElementById('final-score-val').textContent = score;
+  animateJuiceGlass(score);
+  setRedeemCard(score);
+  addStars();
+}
+
+function restartGame() {
+  document.getElementById('endscreen').style.display = 'none';
+  startGame();
+}
+
+// ============================================================
+//  JUICE GLASS ANIMATION
+// ============================================================
+function animateJuiceGlass(sc) {
+  const pct = Math.min(1, sc / 100);
+  const maxH = 265;
+  const fillH = Math.round(pct * maxH);
+  const topY = 285 - fillH;
+
+  // pick gradient colors based on score
+  let s1, s2, s3;
+  if (pct < 0.3)      { s1='#6bcb77'; s2='#4caf50'; s3='#a8e063'; }
+  else if (pct < 0.5) { s1='#ffd93d'; s2='#ff9800'; s3='#ffe082'; }
+  else if (pct < 0.7) { s1='#ff9800'; s2='#e74c3c'; s3='#ffd93d'; }
+  else                { s1='#e74c3c'; s2='#8e44ad'; s3='#ff6b6b'; }
+
+  document.getElementById('juice-stop1').setAttribute('stop-color', s1);
+  document.getElementById('juice-stop2').setAttribute('stop-color', s2);
+  document.getElementById('juice-stop3').setAttribute('stop-color', s3);
+
+  const rect = document.getElementById('juice-rect');
+  // animate in
+  let current = 0;
+  const step = () => {
+    current = Math.min(fillH, current + 3);
+    rect.setAttribute('y', 285 - current);
+    rect.setAttribute('height', current);
+    // animate bubbles if visible
+    if (current > 20) {
+      ['bub1','bub2','bub3'].forEach((id,i) => {
+        const el = document.getElementById(id);
+        if (el) {
+          const by = parseFloat(el.getAttribute('cy'));
+          const newY = by - 0.4;
+          el.setAttribute('cy', newY < topY + 5 ? 280 : newY);
+        }
+      });
+    }
+    if (current < fillH) requestAnimationFrame(step);
+  };
+  setTimeout(() => requestAnimationFrame(step), 300);
+}
+
+// ============================================================
+//  REDEEM CARD
+// ============================================================
+function setRedeemCard(sc) {
+  const el = document.getElementById('redeem-msg');
+  const code = document.getElementById('redeem-code');
+  if (sc >= 200)      { el.textContent = '🌟 WOW! You\'re a Fruit Legend! Claim your MEGA reward!'; code.textContent = 'MEGA50'; }
+  else if (sc >= 100) { el.textContent = '🎊 Amazing score! Here\'s your juicy reward!'; code.textContent = 'JUICY30'; }
+  else if (sc >= 50)  { el.textContent = '🍓 Great job! Enjoy your fruity treat!'; code.textContent = 'FRUIT25'; }
+  else                { el.textContent = '🌱 Keep playing to unlock bigger rewards!'; code.textContent = 'TRY15'; }
+}
+
+// ============================================================
+//  STARS
+// ============================================================
+function addStars() {
+  const es = document.getElementById('endscreen');
+  for (let i = 0; i < 20; i++) {
+    const s = document.createElement('div');
+    s.className = 'star';
+    const sz = 2 + Math.random() * 3;
+    s.style.cssText = `width:${sz}px;height:${sz}px;top:${Math.random()*100}%;left:${Math.random()*100}%;animation-delay:${Math.random()*2}s;animation-duration:${1.5+Math.random()*2}s;`;
+    es.appendChild(s);
+  }
+}
+</script>
+</body>
+</html>

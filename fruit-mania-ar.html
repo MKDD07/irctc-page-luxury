@@ -138,7 +138,7 @@
   /* ===== END SCREEN ===== */
   #endscreen {
     position:fixed; inset:0; z-index:9998;
-    background: linear-gradient(160deg,#1a0a2e 0%,#0d1b4b 60%,#0a2e1a 100%);
+    background: #ffffff;
     display:none; flex-direction:column; align-items:center; justify-content:flex-start;
     padding:20px 16px 0;
     overflow-y:auto;
@@ -146,7 +146,8 @@
   #endscreen h1 {
     font-family:'Fredoka One',cursive;
     font-size:clamp(2rem,8vw,3.2rem);
-    color:#fff; text-shadow:0 0 30px #ffd93d;
+    color:#fe6a6b; 
+    text-shadow:0 0 30px #ffd93d;
     margin-bottom:4px; text-align:center;
   }
   #final-score-label {
@@ -360,21 +361,8 @@ let timerInterval = null;
 let gameRunning = false;
 let gyroX = 0, gyroY = 0;
 let lastSpawnTime = 0;
-let spawnInterval = 2800;
-
-// Game physics engine state
-let gameEngine, gameWorld, gameFruits = [];
-
-// Real-time camera plane detection variables
-let planeDetected = false;
-let planeConfidence = 0;
-let trackableFeatures = [];
-let analysisInterval = null;
-
-const detectCanvas = document.createElement('canvas');
-detectCanvas.width = 160;
-detectCanvas.height = 120;
-const detectCtx = detectCanvas.getContext('2d');
+let spawnInterval = 1200;
+let fruits = [];
 
 const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
@@ -421,293 +409,77 @@ function initGyro() {
 }
 
 // ============================================================
-//  FRUIT MANAGEMENT
+//  FRUIT MANAGEMENT (Fruit Ninja style)
 // ============================================================
-function initGamePhysics() {
-  const { Engine, World, Bodies } = Matter;
-  
-  gameEngine = Engine.create({
-    gravity: { x: 0, y: 1 }
-  });
-  gameWorld = gameEngine.world;
-  gameFruits = [];
-  
-  // Ground plane at y = height * 0.8, matching the visual grid
-  const ground = Bodies.rectangle(canvas.width / 2, canvas.height * 0.8 + 10, canvas.width * 2, 20, {
-    isStatic: true,
-    friction: 0.1,
-    restitution: 0.3
-  });
-  
-  // Left wall
-  const leftWall = Bodies.rectangle(-20, canvas.height / 2, 40, canvas.height * 2, {
-    isStatic: true,
-    friction: 0.05
-  });
-  
-  // Right wall
-  const rightWall = Bodies.rectangle(canvas.width + 20, canvas.height / 2, 40, canvas.height * 2, {
-    isStatic: true,
-    friction: 0.05
-  });
-  
-  World.add(gameWorld, [ground, leftWall, rightWall]);
-}
-
-function cleanupGamePhysics() {
-  if (gameEngine) {
-    Matter.World.clear(gameWorld, false);
-    Matter.Engine.clear(gameEngine);
-    gameEngine = null;
-    gameWorld = null;
-  }
-  gameFruits = [];
-}
-
 function spawnFruits() {
-  if (!gameEngine || !planeDetected) return;
-  const count = Math.floor(Math.random() * 5) + 3; // spawn 3-7 fruits
-  const currentCount = gameFruits.filter(f => f.alive).length;
-  const toSpawn = Math.min(count, 8 - currentCount);
+  if (!gameRunning) return;
+  const count = Math.floor(Math.random() * 2) + 1; // spawn 1-3 fruits per launch
   
-  const { World, Bodies } = Matter;
-  
-  for (let i = 0; i < toSpawn; i++) {
+  for (let i = 0; i < count; i++) {
     const f = FRUITS[Math.floor(Math.random() * FRUITS.length)];
-    const size = 56 + Math.random() * 24; // diameter 56-80
+    const size = 64 + Math.random() * 24; // size 64-88
     const radius = size / 2;
     
-    // Spawn at the top (falling down onto the table)
+    // Spawn at the bottom, just off-screen
     const x = radius + Math.random() * (canvas.width - radius * 2);
-    const y = -radius - Math.random() * 120;
+    const y = canvas.height + radius + 15;
     
-    const body = Bodies.circle(x, y, radius, {
-      restitution: 0.45,
-      friction: 0.08,
-      density: 0.001
+    // Shoot inwards/towards the center of the screen
+    const targetX = canvas.width / 2;
+    const dx = targetX - x;
+    const vx = (dx / canvas.width) * 4.5 + (Math.random() - 0.5) * 2;
+    
+    // Upward launch velocity (adjusted for screen height)
+    const vy = -12 - Math.random() * 6 - (canvas.height * 0.005);
+    
+    fruits.push({
+      emoji: f.emoji,
+      points: f.points,
+      color: f.color,
+      x: x,
+      y: y,
+      vx: vx,
+      vy: vy,
+      radius: radius,
+      rot: Math.random() * Math.PI * 2,
+      rotSpeed: (Math.random() - 0.5) * 0.08,
+      alive: true
     });
-    
-    // Custom properties
-    body.emoji = f.emoji;
-    body.points = f.points;
-    body.color = f.color;
-    body.radius = radius;
-    body.alive = true;
-    body.scale = 0.1;
-    body.opacity = 0;
-    body.appearing = true;
-    
-    gameFruits.push(body);
-    World.add(gameWorld, body);
   }
 }
 
 // ============================================================
-//  REAL-TIME PLANE DETECTION
+//  RENDER LOOP
 // ============================================================
-function analyzeCameraFrame() {
-  const video = document.getElementById('video');
-  if (!video || video.readyState !== video.HAVE_ENOUGH_DATA) return;
-  
-  try {
-    // Copy current camera frame to offscreen analyzer canvas
-    detectCtx.drawImage(video, 0, 0, detectCanvas.width, detectCanvas.height);
-    
-    const w = detectCanvas.width;
-    const h = detectCanvas.height;
-    const imgData = detectCtx.getImageData(0, 0, w, h);
-    const data = imgData.data;
-    
-    let edgeSum = 0;
-    let count = 0;
-    let tempFeatures = [];
-    
-    // Scan the bottom-middle region of the screen (typically table/ground)
-    for (let y = 60; y < 110; y += 4) {
-      for (let x = 20; x < 140; x += 4) {
-        const idx = (y * w + x) * 4;
-        
-        // Greyscale intensity conversion
-        const val = (data[idx] + data[idx+1] + data[idx+2]) / 3;
-        const rVal = (data[idx+4] + data[idx+5] + data[idx+6]) / 3;
-        const bVal = (data[((y+1)*w + x)*4] + data[((y+1)*w + x)*4+1] + data[((y+1)*w + x)*4+2]) / 3;
-        
-        const dx = rVal - val;
-        const dy = bVal - val;
-        const mag = Math.sqrt(dx*dx + dy*dy);
-        
-        edgeSum += mag;
-        count++;
-        
-        // If it's a good feature point candidate (moderate contrast edges, representing features on table)
-        if (mag > 10 && mag < 26 && tempFeatures.length < 15) {
-          tempFeatures.push({
-            x: (x / w) * canvas.width,
-            y: (y / h) * canvas.height
-          });
-        }
-      }
-    }
-    
-    const avgEdge = edgeSum / count;
-    
-    // Plane detection decision rule:
-    // avgEdge between 1.5 (ambient noise, lens is covered if lower)
-    // and 16.0 (busy scene / clutter / no clean flat table if higher)
-    const isPlane = avgEdge >= 1.5 && avgEdge <= 16.0;
-    
-    if (isPlane) {
-      planeConfidence = Math.min(5, planeConfidence + 1);
-    } else {
-      planeConfidence = Math.max(0, planeConfidence - 1);
-    }
-    
-    const oldDetected = planeDetected;
-    if (planeConfidence >= 3) {
-      planeDetected = true;
-      if (!oldDetected) {
-        // Automatically trigger spawning when plane is first found
-        spawnFruits();
-      }
-    } else if (planeConfidence === 0) {
-      planeDetected = false;
-    }
-    
-    trackableFeatures = tempFeatures;
-    
-  } catch (e) {
-    console.error("Analysis error:", e);
-  }
-}
-
-// ============================================================
-//  RENDER LOOP & GRID
-// ============================================================
-function drawARPlaneGrid(ctx, width, height, tiltX, tiltY) {
-  ctx.save();
-  
-  // Establish a 3D-feeling table/floor surface grid centered at width/2, height*0.8
-  // Gyro input tilts the grid to simulate spatial anchor
-  const baseX = width / 2;
-  const baseY = height * 0.8;
-  const radiusX = width * 0.45;
-  const radiusY = height * 0.12;
-  
-  ctx.translate(baseX + tiltX * 35, baseY + tiltY * 18);
-  
-  // Radial grid projection (spokes of the plane)
-  ctx.strokeStyle = 'rgba(107, 203, 119, 0.08)';
-  ctx.lineWidth = 1;
-  const radialCount = 12;
-  for (let i = 0; i < radialCount; i++) {
-    const angle = (i / radialCount) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(Math.cos(angle) * radiusX, Math.sin(angle) * radiusY);
-    ctx.stroke();
-  }
-  
-  // Concentric rings (grid mesh)
-  const ringCount = 4;
-  for (let i = 1; i <= ringCount; i++) {
-    const rScale = i / ringCount;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, radiusX * rScale, radiusY * rScale, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(107, 203, 119, ${0.15 + rScale * 0.2})`;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-  }
-  
-  // Main outer outline
-  ctx.shadowColor = 'rgba(107, 203, 119, 0.5)';
-  ctx.shadowBlur = 12;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, radiusX, radiusY, 0, 0, Math.PI * 2);
-  ctx.strokeStyle = '#6bcb77';
-  ctx.lineWidth = 3.5;
-  ctx.stroke();
-  
-  ctx.restore();
-}
-
 function render(ts) {
   if (!gameRunning) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // If plane is not detected, pause game physics and show prompt
-  if (!planeDetected) {
-    // Draw raw camera tracking features (glowing dots)
-    ctx.save();
-    ctx.fillStyle = 'rgba(255, 217, 61, 0.6)';
-    ctx.shadowColor = '#ffd93d';
-    ctx.shadowBlur = 8;
-    trackableFeatures.forEach(fp => {
-      ctx.beginPath();
-      ctx.arc(fp.x, fp.y, 3, 0, Math.PI * 2);
-      ctx.fill();
-    });
-    ctx.restore();
-
-    // Render finding plane prompt
-    ctx.save();
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
-    ctx.fillRect(20, canvas.height / 2 - 50, canvas.width - 40, 100);
-    ctx.strokeStyle = 'rgba(255, 217, 61, 0.4)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(20, canvas.height / 2 - 50, canvas.width - 40, 100);
-    
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 1.1rem Nunito, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('Point camera at a flat surface (table/floor)...', canvas.width / 2, canvas.height / 2);
-    ctx.restore();
-    
-    requestAnimationFrame(render);
-    return;
-  }
-
-  // Update physics engine
-  if (gameEngine) {
-    // Adjust gravity direction based on phone tilt
-    gameEngine.gravity.x = gyroX * 2.5;
-    gameEngine.gravity.y = 1.0 + gyroY * 1.5;
-    Matter.Engine.update(gameEngine, 1000 / 60);
-  }
-
-  // Draw the AR plane grid
-  drawARPlaneGrid(ctx, canvas.width, canvas.height, gyroX, gyroY);
-
-  // Draw camera tracking features overlay
+  // Update and draw fruits
   ctx.save();
-  ctx.fillStyle = 'rgba(107, 203, 119, 0.5)';
-  trackableFeatures.forEach(fp => {
-    ctx.beginPath();
-    ctx.arc(fp.x, fp.y, 2.5, 0, Math.PI * 2);
-    ctx.fill();
-  });
-  ctx.restore();
+  for (let i = fruits.length - 1; i >= 0; i--) {
+    const f = fruits[i];
+    if (!f.alive) continue;
 
-  // Draw fruits
-  ctx.save();
-  gameFruits.forEach(f => {
-    if (!f.alive) return;
+    // Apply simple gravity physics
+    f.x += f.vx;
+    f.y += f.vy;
+    f.vy += 0.28; // gravity
+    f.rot += f.rotSpeed;
 
-    // Appear/growth animation
-    if (f.appearing) {
-      f.opacity = Math.min(1, f.opacity + 0.08);
-      f.scale = Math.min(1, f.scale + 0.08);
-      if (f.opacity >= 1 && f.scale >= 1) f.appearing = false;
+    // Remove if it falls back down off the bottom of the screen
+    if (f.y > canvas.height + f.radius * 2 && f.vy > 0) {
+      fruits.splice(i, 1);
+      continue;
     }
 
     ctx.save();
-    ctx.globalAlpha = f.opacity;
-    ctx.translate(f.position.x, f.position.y);
-    ctx.rotate(f.angle);
-    ctx.scale(f.scale, f.scale);
+    ctx.translate(f.x, f.y);
+    ctx.rotate(f.rot);
 
-    // Shadow
-    ctx.shadowColor = 'rgba(0,0,0,0.35)';
-    ctx.shadowBlur = 12;
+    // Fruit shadow
+    ctx.shadowColor = 'rgba(0,0,0,0.3)';
+    ctx.shadowBlur = 10;
     ctx.shadowOffsetY = 6;
 
     // Draw emoji
@@ -716,31 +488,31 @@ function render(ts) {
     ctx.textBaseline = 'middle';
     ctx.fillText(f.emoji, 0, 0);
 
-    // Subtle glow ring
+    // Glow ring matching fruit color
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
     ctx.beginPath();
-    ctx.arc(0, 0, f.radius * 1.1, 0, Math.PI * 2);
-    ctx.strokeStyle = f.color + '66';
-    ctx.lineWidth = 3;
+    ctx.arc(0, 0, f.radius * 1.15, 0, Math.PI * 2);
+    ctx.strokeStyle = f.color + '77';
+    ctx.lineWidth = 3.5;
     ctx.stroke();
 
     ctx.restore();
-  });
+  }
   ctx.restore();
 
   requestAnimationFrame(render);
 }
 
 // ============================================================
-//  TAP HANDLER
+//  TAP HANDLER (Fruit Ninja slice check)
 // ============================================================
 canvas.addEventListener('touchstart', handleTap, { passive: false });
 canvas.addEventListener('mousedown', handleTap);
 
 function handleTap(e) {
   e.preventDefault();
-  if (!gameRunning || !planeDetected) return;
+  if (!gameRunning) return;
   const rect = canvas.getBoundingClientRect();
   let cx, cy;
   if (e.touches) {
@@ -751,13 +523,13 @@ function handleTap(e) {
     cy = e.clientY - rect.top;
   }
 
-  // Tap check against physics bodies
-  for (let i = gameFruits.length - 1; i >= 0; i--) {
-    const f = gameFruits[i];
+  // Check tap intersection against flying fruits
+  for (let i = fruits.length - 1; i >= 0; i--) {
+    const f = fruits[i];
     if (!f.alive) continue;
-    const dx = cx - f.position.x;
-    const dy = cy - f.position.y;
-    if (Math.sqrt(dx*dx + dy*dy) < f.radius * 1.3) {
+    const dx = cx - f.x;
+    const dy = cy - f.y;
+    if (Math.sqrt(dx*dx + dy*dy) < f.radius * 1.4) {
       burstFruit(f, cx, cy);
       break;
     }
@@ -766,9 +538,6 @@ function handleTap(e) {
 
 function burstFruit(f, cx, cy) {
   f.alive = false;
-  if (gameWorld) {
-    Matter.World.remove(gameWorld, f);
-  }
   
   score += f.points;
   document.getElementById('score-display').textContent = score;
@@ -807,11 +576,6 @@ function burstFruit(f, cx, cy) {
     document.getElementById('game').appendChild(p);
     setTimeout(() => p.remove(), 700);
   }
-
-  // respawn if low
-  setTimeout(() => {
-    if (gameRunning && gameFruits.filter(fv=>fv.alive).length < 2) spawnFruits();
-  }, 600);
 }
 
 // ============================================================
@@ -820,8 +584,7 @@ function burstFruit(f, cx, cy) {
 function startTimer() {
   timeLeft = 10;
   timerInterval = setInterval(() => {
-    // Only countdown if game is running AND a flat surface is active
-    if (gameRunning && planeDetected) {
+    if (gameRunning) {
       timeLeft--;
       const el = document.getElementById('timer-display');
       el.textContent = timeLeft;
@@ -840,7 +603,7 @@ function startTimer() {
 // ============================================================
 function spawnLoop() {
   if (!gameRunning) return;
-  if (planeDetected && gameFruits.filter(f=>f.alive).length < 3) spawnFruits();
+  spawnFruits();
   setTimeout(spawnLoop, spawnInterval);
 }
 
@@ -851,11 +614,7 @@ function startGame() {
   score = 0; 
   timeLeft = 10; 
   gameRunning = true;
-  planeDetected = false;
-  planeConfidence = 0;
-  
-  cleanupGamePhysics();
-  initGamePhysics();
+  fruits = [];
   
   document.getElementById('game').style.display = 'block';
   document.getElementById('endscreen').style.display = 'none';
@@ -865,9 +624,6 @@ function startGame() {
   startCamera();
   initGyro();
   
-  if (analysisInterval) clearInterval(analysisInterval);
-  analysisInterval = setInterval(analyzeCameraFrame, 150);
-  
   spawnLoop();
   startTimer();
   requestAnimationFrame(render);
@@ -875,11 +631,6 @@ function startGame() {
 
 function endGame() {
   gameRunning = false;
-  if (analysisInterval) {
-    clearInterval(analysisInterval);
-    analysisInterval = null;
-  }
-  cleanupGamePhysics();
   document.getElementById('game').style.display = 'none';
   document.getElementById('endscreen').style.display = 'flex';
   document.getElementById('final-score-val').textContent = score;

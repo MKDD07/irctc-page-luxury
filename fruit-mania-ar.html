@@ -162,7 +162,7 @@
 
   /* glass container */
   #glass-wrap {
-    position:relative; width:200px; height:300px; margin:0 auto 20px;
+    position:relative; width:140px; height:210px; margin:0 auto 20px;
   }
   #juice-fill {
     position:absolute; bottom:14px; left:18px; right:18px;
@@ -252,7 +252,7 @@
   </div>
   <div class="hud" id="hud-timer">
     <div class="hud-label">Time</div>
-    <div class="hud-val-timer" id="timer-display">10</div>
+    <div class="hud-val-timer" id="timer-display">30</div>
   </div>
 
   <div id="fruit-popup"></div>
@@ -265,7 +265,7 @@
   <div id="final-score-val">0</div>
 
   <div id="glass-wrap">
-    <svg id="glass-svg" viewBox="0 0 200 300" width="200" height="300" xmlns="http://www.w3.org/2000/svg" style="position:absolute;top:0;left:0;">
+    <svg id="glass-svg" viewBox="0 0 200 300" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="position:absolute;top:0;left:0;">
       <defs>
         <filter id="glassBlur">
           <feGaussianBlur stdDeviation="2.5" result="blur"/>
@@ -555,7 +555,7 @@ function burstFruit(f, cx, cy) {
   sf.style.left = cx + 'px';
   sf.style.top = cy + 'px';
   document.getElementById('game').appendChild(sf);
-  setTimeout(() => sf.remove(), 1000);
+  setTimeout(() => sf.remove(), 3000);
 
   // burst particles
   const count = 14;
@@ -582,7 +582,7 @@ function burstFruit(f, cx, cy) {
 //  TIMER
 // ============================================================
 function startTimer() {
-  timeLeft = 10;
+  timeLeft = 30;
   timerInterval = setInterval(() => {
     if (gameRunning) {
       timeLeft--;
@@ -612,14 +612,14 @@ function spawnLoop() {
 // ============================================================
 function startGame() {
   score = 0; 
-  timeLeft = 10; 
+  timeLeft = 30; 
   gameRunning = true;
   fruits = [];
   
   document.getElementById('game').style.display = 'block';
   document.getElementById('endscreen').style.display = 'none';
   document.getElementById('score-display').textContent = '0';
-  document.getElementById('timer-display').textContent = '10';
+  document.getElementById('timer-display').textContent = '30';
   
   startCamera();
   initGyro();

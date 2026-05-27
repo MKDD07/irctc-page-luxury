@@ -465,7 +465,7 @@ function cleanupGamePhysics() {
 }
 
 function spawnFruits() {
-  if (!gameEngine) return;
+  if (!gameEngine || !planeDetected) return;
   const count = Math.floor(Math.random() * 5) + 3; // spawn 3-7 fruits
   const currentCount = gameFruits.filter(f => f.alive).length;
   const toSpawn = Math.min(count, 8 - currentCount);
@@ -499,6 +499,84 @@ function spawnFruits() {
     
     gameFruits.push(body);
     World.add(gameWorld, body);
+  }
+}
+
+// ============================================================
+//  REAL-TIME PLANE DETECTION
+// ============================================================
+function analyzeCameraFrame() {
+  const video = document.getElementById('video');
+  if (!video || video.readyState !== video.HAVE_ENOUGH_DATA) return;
+  
+  try {
+    // Copy current camera frame to offscreen analyzer canvas
+    detectCtx.drawImage(video, 0, 0, detectCanvas.width, detectCanvas.height);
+    
+    const w = detectCanvas.width;
+    const h = detectCanvas.height;
+    const imgData = detectCtx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    
+    let edgeSum = 0;
+    let count = 0;
+    let tempFeatures = [];
+    
+    // Scan the bottom-middle region of the screen (typically table/ground)
+    for (let y = 60; y < 110; y += 4) {
+      for (let x = 20; x < 140; x += 4) {
+        const idx = (y * w + x) * 4;
+        
+        // Greyscale intensity conversion
+        const val = (data[idx] + data[idx+1] + data[idx+2]) / 3;
+        const rVal = (data[idx+4] + data[idx+5] + data[idx+6]) / 3;
+        const bVal = (data[((y+1)*w + x)*4] + data[((y+1)*w + x)*4+1] + data[((y+1)*w + x)*4+2]) / 3;
+        
+        const dx = rVal - val;
+        const dy = bVal - val;
+        const mag = Math.sqrt(dx*dx + dy*dy);
+        
+        edgeSum += mag;
+        count++;
+        
+        // If it's a good feature point candidate (moderate contrast edges, representing features on table)
+        if (mag > 10 && mag < 26 && tempFeatures.length < 15) {
+          tempFeatures.push({
+            x: (x / w) * canvas.width,
+            y: (y / h) * canvas.height
+          });
+        }
+      }
+    }
+    
+    const avgEdge = edgeSum / count;
+    
+    // Plane detection decision rule:
+    // avgEdge between 1.5 (ambient noise, lens is covered if lower)
+    // and 16.0 (busy scene / clutter / no clean flat table if higher)
+    const isPlane = avgEdge >= 1.5 && avgEdge <= 16.0;
+    
+    if (isPlane) {
+      planeConfidence = Math.min(5, planeConfidence + 1);
+    } else {
+      planeConfidence = Math.max(0, planeConfidence - 1);
+    }
+    
+    const oldDetected = planeDetected;
+    if (planeConfidence >= 3) {
+      planeDetected = true;
+      if (!oldDetected) {
+        // Automatically trigger spawning when plane is first found
+        spawnFruits();
+      }
+    } else if (planeConfidence === 0) {
+      planeDetected = false;
+    }
+    
+    trackableFeatures = tempFeatures;
+    
+  } catch (e) {
+    console.error("Analysis error:", e);
   }
 }
 
@@ -556,6 +634,38 @@ function render(ts) {
   if (!gameRunning) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+  // If plane is not detected, pause game physics and show prompt
+  if (!planeDetected) {
+    // Draw raw camera tracking features (glowing dots)
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 217, 61, 0.6)';
+    ctx.shadowColor = '#ffd93d';
+    ctx.shadowBlur = 8;
+    trackableFeatures.forEach(fp => {
+      ctx.beginPath();
+      ctx.arc(fp.x, fp.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.restore();
+
+    // Render finding plane prompt
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+    ctx.fillRect(20, canvas.height / 2 - 50, canvas.width - 40, 100);
+    ctx.strokeStyle = 'rgba(255, 217, 61, 0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(20, canvas.height / 2 - 50, canvas.width - 40, 100);
+    
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 1.1rem Nunito, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Point camera at a flat surface (table/floor)...', canvas.width / 2, canvas.height / 2);
+    ctx.restore();
+    
+    requestAnimationFrame(render);
+    return;
+  }
+
   // Update physics engine
   if (gameEngine) {
     // Adjust gravity direction based on phone tilt
@@ -566,6 +676,16 @@ function render(ts) {
 
   // Draw the AR plane grid
   drawARPlaneGrid(ctx, canvas.width, canvas.height, gyroX, gyroY);
+
+  // Draw camera tracking features overlay
+  ctx.save();
+  ctx.fillStyle = 'rgba(107, 203, 119, 0.5)';
+  trackableFeatures.forEach(fp => {
+    ctx.beginPath();
+    ctx.arc(fp.x, fp.y, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.restore();
 
   // Draw fruits
   ctx.save();
@@ -620,7 +740,7 @@ canvas.addEventListener('mousedown', handleTap);
 
 function handleTap(e) {
   e.preventDefault();
-  if (!gameRunning) return;
+  if (!gameRunning || !planeDetected) return;
   const rect = canvas.getBoundingClientRect();
   let cx, cy;
   if (e.touches) {
@@ -695,18 +815,24 @@ function burstFruit(f, cx, cy) {
 }
 
 // ============================================================
-//  TIMER (actual seconds)
+//  TIMER
 // ============================================================
 function startTimer() {
-  const endTime = Date.now() + 10000;
+  timeLeft = 10;
   timerInterval = setInterval(() => {
-    const remaining = Math.max(0, Math.ceil((endTime - Date.now()) / 1000));
-    timeLeft = remaining;
-    const el = document.getElementById('timer-display');
-    el.textContent = remaining;
-    el.style.color = remaining <= 10 ? '#ff2020' : 'var(--c-timer)';
-    if (remaining === 0) { clearInterval(timerInterval); endGame(); }
-  }, 250);
+    // Only countdown if game is running AND a flat surface is active
+    if (gameRunning && planeDetected) {
+      timeLeft--;
+      const el = document.getElementById('timer-display');
+      el.textContent = timeLeft;
+      el.style.color = timeLeft <= 5 ? '#ff2020' : 'var(--c-timer)';
+      
+      if (timeLeft <= 0) {
+        clearInterval(timerInterval);
+        endGame();
+      }
+    }
+  }, 1000);
 }
 
 // ============================================================
@@ -714,78 +840,23 @@ function startTimer() {
 // ============================================================
 function spawnLoop() {
   if (!gameRunning) return;
-  if (gameFruits.filter(f=>f.alive).length < 3) spawnFruits();
+  if (planeDetected && gameFruits.filter(f=>f.alive).length < 3) spawnFruits();
   setTimeout(spawnLoop, spawnInterval);
 }
 
 // ============================================================
 //  START / END
 // ============================================================
-function showARScanner() {
-  const scanner = document.getElementById('ar-scanner');
-  scanner.style.display = 'flex';
-  
-  const status = document.getElementById('scanner-status');
-  const bar = document.getElementById('scanner-progress');
-  const instruct = document.getElementById('scanner-instruction');
-  
-  status.textContent = "Scanning surface...";
-  instruct.textContent = "Point your camera at a flat surface (e.g. table, floor)";
-  bar.style.width = "0%";
-  
-  let progress = 0;
-  
-  // Generate random feature points on canvas during scanning
-  let featurePoints = [];
-  for (let i = 0; i < 40; i++) {
-    featurePoints.push({
-      x: Math.random() * canvas.width,
-      y: canvas.height * 0.6 + Math.random() * (canvas.height * 0.4),
-      alpha: Math.random() * 0.8 + 0.2
-    });
-  }
-  
-  let scanInterval = setInterval(() => {
-    progress += Math.floor(Math.random() * 5) + 3;
-    if (progress >= 100) {
-      progress = 100;
-      clearInterval(scanInterval);
-      
-      status.textContent = "Flat surface detected!";
-      instruct.textContent = "Plane established successfully";
-      bar.style.width = "100%";
-      bar.style.background = "linear-gradient(90deg, #6bcb77, #4caf50)";
-      
-      setTimeout(() => {
-        scanner.style.display = 'none';
-        runGameLoop();
-      }, 1500);
-    } else {
-      bar.style.width = progress + "%";
-      
-      // Draw scan dots on canvas
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      featurePoints.forEach(pt => {
-        if (Math.random() > 0.85) pt.alpha = Math.random() * 0.8 + 0.2;
-        ctx.fillStyle = `rgba(255, 217, 61, ${pt.alpha})`;
-        ctx.fillRect(pt.x, pt.y, 4, 4);
-      });
-    }
-  }, 100);
-}
-
-function runGameLoop() {
-  gameRunning = true;
-  initGamePhysics();
-  spawnFruits();
-  spawnLoop();
-  startTimer();
-  requestAnimationFrame(render);
-}
-
 function startGame() {
-  score = 0; timeLeft = 60; gameRunning = false;
+  score = 0; 
+  timeLeft = 10; 
+  gameRunning = true;
+  planeDetected = false;
+  planeConfidence = 0;
+  
   cleanupGamePhysics();
+  initGamePhysics();
+  
   document.getElementById('game').style.display = 'block';
   document.getElementById('endscreen').style.display = 'none';
   document.getElementById('score-display').textContent = '0';
@@ -794,11 +865,20 @@ function startGame() {
   startCamera();
   initGyro();
   
-  showARScanner();
+  if (analysisInterval) clearInterval(analysisInterval);
+  analysisInterval = setInterval(analyzeCameraFrame, 150);
+  
+  spawnLoop();
+  startTimer();
+  requestAnimationFrame(render);
 }
 
 function endGame() {
   gameRunning = false;
+  if (analysisInterval) {
+    clearInterval(analysisInterval);
+    analysisInterval = null;
+  }
   cleanupGamePhysics();
   document.getElementById('game').style.display = 'none';
   document.getElementById('endscreen').style.display = 'flex';

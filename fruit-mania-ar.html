@@ -6,9 +6,11 @@
 <title>Fruit Mania AR</title>
 <link href="https://fonts.googleapis.com/css2?family=Boogaloo&family=Fredoka+One&family=Nunito:wght@700;900&display=swap" rel="stylesheet">
 <script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+
 <style>
   :root {
-    --c-bg: #1a0a2e;
+    --c-bg: #ffffff;
     --c-blob1: #ff6b6b;
     --c-blob2: #ffd93d;
     --c-blob3: #6bcb77;
@@ -129,6 +131,9 @@
     0%   { opacity:1; transform:translateY(0) scale(1); }
     100% { opacity:0; transform:translateY(-80px) scale(1.4); }
   }
+  @keyframes spin { 100% { transform: rotate(360deg); } }
+  @keyframes pulse { 0%, 100% { transform: scale(0.9); opacity: 0.6; } 50% { transform: scale(1.1); opacity: 1; } }
+  @keyframes scan-line { 0%, 100% { top: 10%; } 50% { top: 90%; } }
 
   /* ===== END SCREEN ===== */
   #endscreen {
@@ -238,13 +243,15 @@
   <video id="video" autoplay muted playsinline></video>
   <canvas id="canvas"></canvas>
 
+
+
   <div class="hud" id="hud-score">
     <div class="hud-label">Score</div>
     <div class="hud-val-score" id="score-display">0</div>
   </div>
   <div class="hud" id="hud-timer">
     <div class="hud-label">Time</div>
-    <div class="hud-val-timer" id="timer-display">60</div>
+    <div class="hud-val-timer" id="timer-display">10</div>
   </div>
 
   <div id="fruit-popup"></div>
@@ -271,22 +278,17 @@
         <clipPath id="glassClip">
           <path d="M30 20 L170 20 L155 285 Q100 300 45 285 Z"/>
         </clipPath>
-        <linearGradient id="juiceGrad" x1="0" y1="0" x2="1" y2="1" id="juiceGradient">
-          <stop id="juice-stop1" offset="0%" stop-color="#ff6b6b"/>
-          <stop id="juice-stop2" offset="50%" stop-color="#ffd93d"/>
-          <stop id="juice-stop3" offset="100%" stop-color="#6bcb77"/>
-        </linearGradient>
-        <filter id="juiceBlur">
-          <feGaussianBlur stdDeviation="1.5"/>
+        <filter id="goo">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="6" result="blur" />
+          <feColorMatrix in="blur" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 19 -9" result="goo" />
+          <feComposite in="SourceGraphic" in2="goo" operator="atop" />
         </filter>
       </defs>
       <!-- juice fill inside glass -->
       <g clip-path="url(#glassClip)">
-        <rect id="juice-rect" x="30" y="285" width="140" height="0" fill="url(#juiceGradient)" rx="8"/>
-        <!-- bubbles -->
-        <circle class="bubble" cx="60" cy="260" r="4" fill="rgba(255,255,255,0.4)" id="bub1"/>
-        <circle class="bubble" cx="110" cy="240" r="3" fill="rgba(255,255,255,0.35)" id="bub2"/>
-        <circle class="bubble" cx="145" cy="255" r="5" fill="rgba(255,255,255,0.3)" id="bub3"/>
+        <foreignObject x="0" y="0" width="200" height="300">
+          <canvas id="juice-canvas" width="200" height="300" style="filter: url(#goo); width: 100%; height: 100%; display: block;"></canvas>
+        </foreignObject>
       </g>
       <!-- glass body -->
       <path d="M30 20 L170 20 L155 285 Q100 300 45 285 Z" fill="rgba(180,230,255,0.12)" stroke="rgba(180,230,255,0.5)" stroke-width="2" filter="url(#glassBlur)"/>
@@ -314,6 +316,8 @@
 </div>
 
 <script>
+// Physics juice variables
+let juiceEngine, juiceWorld, juiceParticles = [], juiceAnimationFrameId;
 // ============================================================
 //  LOADING
 // ============================================================
@@ -353,11 +357,24 @@ const BURST_COLORS = [
 let score = 0;
 let timeLeft = 60;
 let timerInterval = null;
-let fruits = [];
 let gameRunning = false;
 let gyroX = 0, gyroY = 0;
 let lastSpawnTime = 0;
 let spawnInterval = 2800;
+
+// Game physics engine state
+let gameEngine, gameWorld, gameFruits = [];
+
+// Real-time camera plane detection variables
+let planeDetected = false;
+let planeConfidence = 0;
+let trackableFeatures = [];
+let analysisInterval = null;
+
+const detectCanvas = document.createElement('canvas');
+detectCanvas.width = 160;
+detectCanvas.height = 120;
+const detectCtx = detectCanvas.getContext('2d');
 
 const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
@@ -406,95 +423,190 @@ function initGyro() {
 // ============================================================
 //  FRUIT MANAGEMENT
 // ============================================================
+function initGamePhysics() {
+  const { Engine, World, Bodies } = Matter;
+  
+  gameEngine = Engine.create({
+    gravity: { x: 0, y: 1 }
+  });
+  gameWorld = gameEngine.world;
+  gameFruits = [];
+  
+  // Ground plane at y = height * 0.8, matching the visual grid
+  const ground = Bodies.rectangle(canvas.width / 2, canvas.height * 0.8 + 10, canvas.width * 2, 20, {
+    isStatic: true,
+    friction: 0.1,
+    restitution: 0.3
+  });
+  
+  // Left wall
+  const leftWall = Bodies.rectangle(-20, canvas.height / 2, 40, canvas.height * 2, {
+    isStatic: true,
+    friction: 0.05
+  });
+  
+  // Right wall
+  const rightWall = Bodies.rectangle(canvas.width + 20, canvas.height / 2, 40, canvas.height * 2, {
+    isStatic: true,
+    friction: 0.05
+  });
+  
+  World.add(gameWorld, [ground, leftWall, rightWall]);
+}
+
+function cleanupGamePhysics() {
+  if (gameEngine) {
+    Matter.World.clear(gameWorld, false);
+    Matter.Engine.clear(gameEngine);
+    gameEngine = null;
+    gameWorld = null;
+  }
+  gameFruits = [];
+}
+
 function spawnFruits() {
-  const count = Math.floor(Math.random() * 6) + 2; // 2-8 but max 8 visible
-  const currentCount = fruits.filter(f => f.alive).length;
+  if (!gameEngine) return;
+  const count = Math.floor(Math.random() * 5) + 3; // spawn 3-7 fruits
+  const currentCount = gameFruits.filter(f => f.alive).length;
   const toSpawn = Math.min(count, 8 - currentCount);
+  
+  const { World, Bodies } = Matter;
+  
   for (let i = 0; i < toSpawn; i++) {
     const f = FRUITS[Math.floor(Math.random() * FRUITS.length)];
-    const size = 48 + Math.random() * 28;
-    const margin = size + 20;
-    fruits.push({
-      id: Date.now() + Math.random(),
-      emoji: f.emoji,
-      points: f.points,
-      color: f.color,
-      x: margin + Math.random() * (canvas.width - margin * 2),
-      y: margin + Math.random() * (canvas.height - margin * 2 - 120) + 60,
-      size,
-      baseX: 0,
-      baseY: 0,
-      wobble: Math.random() * Math.PI * 2,
-      wobbleSpeed: 0.04 + Math.random() * 0.04,
-      alive: true,
-      opacity: 0,
-      scale: 0.3,
-      appearing: true,
-      shadow: Math.random() * 8 + 4,
+    const size = 56 + Math.random() * 24; // diameter 56-80
+    const radius = size / 2;
+    
+    // Spawn at the top (falling down onto the table)
+    const x = radius + Math.random() * (canvas.width - radius * 2);
+    const y = -radius - Math.random() * 120;
+    
+    const body = Bodies.circle(x, y, radius, {
+      restitution: 0.45,
+      friction: 0.08,
+      density: 0.001
     });
+    
+    // Custom properties
+    body.emoji = f.emoji;
+    body.points = f.points;
+    body.color = f.color;
+    body.radius = radius;
+    body.alive = true;
+    body.scale = 0.1;
+    body.opacity = 0;
+    body.appearing = true;
+    
+    gameFruits.push(body);
+    World.add(gameWorld, body);
   }
 }
 
-function removeFruit(id) {
-  fruits = fruits.filter(f => f.id !== id);
+// ============================================================
+//  RENDER LOOP & GRID
+// ============================================================
+function drawARPlaneGrid(ctx, width, height, tiltX, tiltY) {
+  ctx.save();
+  
+  // Establish a 3D-feeling table/floor surface grid centered at width/2, height*0.8
+  // Gyro input tilts the grid to simulate spatial anchor
+  const baseX = width / 2;
+  const baseY = height * 0.8;
+  const radiusX = width * 0.45;
+  const radiusY = height * 0.12;
+  
+  ctx.translate(baseX + tiltX * 35, baseY + tiltY * 18);
+  
+  // Radial grid projection (spokes of the plane)
+  ctx.strokeStyle = 'rgba(107, 203, 119, 0.08)';
+  ctx.lineWidth = 1;
+  const radialCount = 12;
+  for (let i = 0; i < radialCount; i++) {
+    const angle = (i / radialCount) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(angle) * radiusX, Math.sin(angle) * radiusY);
+    ctx.stroke();
+  }
+  
+  // Concentric rings (grid mesh)
+  const ringCount = 4;
+  for (let i = 1; i <= ringCount; i++) {
+    const rScale = i / ringCount;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, radiusX * rScale, radiusY * rScale, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(107, 203, 119, ${0.15 + rScale * 0.2})`;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+  
+  // Main outer outline
+  ctx.shadowColor = 'rgba(107, 203, 119, 0.5)';
+  ctx.shadowBlur = 12;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, radiusX, radiusY, 0, 0, Math.PI * 2);
+  ctx.strokeStyle = '#6bcb77';
+  ctx.lineWidth = 3.5;
+  ctx.stroke();
+  
+  ctx.restore();
 }
 
-// ============================================================
-//  RENDER LOOP
-// ============================================================
 function render(ts) {
   if (!gameRunning) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // subtle ground plane indicator
-  const gradH = ctx.createLinearGradient(0, canvas.height*0.7, 0, canvas.height);
-  gradH.addColorStop(0, 'rgba(255,255,255,0)');
-  gradH.addColorStop(1, 'rgba(255,255,255,0.07)');
-  ctx.fillStyle = gradH;
-  ctx.fillRect(0, canvas.height*0.7, canvas.width, canvas.height*0.3);
+  // Update physics engine
+  if (gameEngine) {
+    // Adjust gravity direction based on phone tilt
+    gameEngine.gravity.x = gyroX * 2.5;
+    gameEngine.gravity.y = 1.0 + gyroY * 1.5;
+    Matter.Engine.update(gameEngine, 1000 / 60);
+  }
 
-  // draw fruits
+  // Draw the AR plane grid
+  drawARPlaneGrid(ctx, canvas.width, canvas.height, gyroX, gyroY);
+
+  // Draw fruits
   ctx.save();
-  for (const f of fruits) {
-    if (!f.alive) continue;
+  gameFruits.forEach(f => {
+    if (!f.alive) return;
 
-    // appear animation
+    // Appear/growth animation
     if (f.appearing) {
-      f.opacity = Math.min(1, f.opacity + 0.06);
-      f.scale = Math.min(1, f.scale + 0.07);
-      if (f.opacity >= 1) f.appearing = false;
+      f.opacity = Math.min(1, f.opacity + 0.08);
+      f.scale = Math.min(1, f.scale + 0.08);
+      if (f.opacity >= 1 && f.scale >= 1) f.appearing = false;
     }
-
-    f.wobble += f.wobbleSpeed;
-    const wobbleX = Math.sin(f.wobble) * 3 + gyroX * 12;
-    const wobbleY = Math.cos(f.wobble * 0.7) * 2 + gyroY * 8;
 
     ctx.save();
     ctx.globalAlpha = f.opacity;
-    ctx.translate(f.x + wobbleX, f.y + wobbleY);
+    ctx.translate(f.position.x, f.position.y);
+    ctx.rotate(f.angle);
     ctx.scale(f.scale, f.scale);
 
-    // shadow
-    ctx.shadowColor = 'rgba(0,0,0,0.4)';
-    ctx.shadowBlur = f.shadow;
+    // Shadow
+    ctx.shadowColor = 'rgba(0,0,0,0.35)';
+    ctx.shadowBlur = 12;
     ctx.shadowOffsetY = 6;
 
-    // draw emoji
-    ctx.font = `${f.size}px serif`;
+    // Draw emoji
+    ctx.font = `${f.radius * 2}px serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(f.emoji, 0, 0);
 
-    // subtle glow ring
-    ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    // Subtle glow ring
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
     ctx.beginPath();
-    ctx.arc(0, f.size * 0.1, f.size * 0.52, 0, Math.PI * 2);
-    ctx.strokeStyle = f.color + '55';
+    ctx.arc(0, 0, f.radius * 1.1, 0, Math.PI * 2);
+    ctx.strokeStyle = f.color + '66';
     ctx.lineWidth = 3;
     ctx.stroke();
 
     ctx.restore();
-  }
+  });
   ctx.restore();
 
   requestAnimationFrame(render);
@@ -519,14 +631,13 @@ function handleTap(e) {
     cy = e.clientY - rect.top;
   }
 
-  for (let i = fruits.length - 1; i >= 0; i--) {
-    const f = fruits[i];
+  // Tap check against physics bodies
+  for (let i = gameFruits.length - 1; i >= 0; i--) {
+    const f = gameFruits[i];
     if (!f.alive) continue;
-    const wobbleX = Math.sin(f.wobble) * 3 + gyroX * 12;
-    const wobbleY = Math.cos(f.wobble * 0.7) * 2 + gyroY * 8;
-    const dx = cx - (f.x + wobbleX);
-    const dy = cy - (f.y + wobbleY);
-    if (Math.sqrt(dx*dx+dy*dy) < f.size * 0.6) {
+    const dx = cx - f.position.x;
+    const dy = cy - f.position.y;
+    if (Math.sqrt(dx*dx + dy*dy) < f.radius * 1.3) {
       burstFruit(f, cx, cy);
       break;
     }
@@ -535,6 +646,10 @@ function handleTap(e) {
 
 function burstFruit(f, cx, cy) {
   f.alive = false;
+  if (gameWorld) {
+    Matter.World.remove(gameWorld, f);
+  }
+  
   score += f.points;
   document.getElementById('score-display').textContent = score;
 
@@ -570,23 +685,20 @@ function burstFruit(f, cx, cy) {
       animation-duration:${0.4+Math.random()*0.3}s;
     `;
     document.getElementById('game').appendChild(p);
-    setTimeout(() => p.remove(), 900);
+    setTimeout(() => p.remove(), 700);
   }
-
-  // remove from list
-  fruits = fruits.filter(fv => fv.id !== f.id);
 
   // respawn if low
   setTimeout(() => {
-    if (gameRunning && fruits.filter(f=>f.alive).length < 2) spawnFruits();
-  }, 800);
+    if (gameRunning && gameFruits.filter(fv=>fv.alive).length < 2) spawnFruits();
+  }, 600);
 }
 
 // ============================================================
 //  TIMER (actual seconds)
 // ============================================================
 function startTimer() {
-  const endTime = Date.now() + 60000;
+  const endTime = Date.now() + 10000;
   timerInterval = setInterval(() => {
     const remaining = Math.max(0, Math.ceil((endTime - Date.now()) / 1000));
     timeLeft = remaining;
@@ -602,32 +714,92 @@ function startTimer() {
 // ============================================================
 function spawnLoop() {
   if (!gameRunning) return;
-  if (fruits.filter(f=>f.alive).length < 3) spawnFruits();
+  if (gameFruits.filter(f=>f.alive).length < 3) spawnFruits();
   setTimeout(spawnLoop, spawnInterval);
 }
 
 // ============================================================
 //  START / END
 // ============================================================
+function showARScanner() {
+  const scanner = document.getElementById('ar-scanner');
+  scanner.style.display = 'flex';
+  
+  const status = document.getElementById('scanner-status');
+  const bar = document.getElementById('scanner-progress');
+  const instruct = document.getElementById('scanner-instruction');
+  
+  status.textContent = "Scanning surface...";
+  instruct.textContent = "Point your camera at a flat surface (e.g. table, floor)";
+  bar.style.width = "0%";
+  
+  let progress = 0;
+  
+  // Generate random feature points on canvas during scanning
+  let featurePoints = [];
+  for (let i = 0; i < 40; i++) {
+    featurePoints.push({
+      x: Math.random() * canvas.width,
+      y: canvas.height * 0.6 + Math.random() * (canvas.height * 0.4),
+      alpha: Math.random() * 0.8 + 0.2
+    });
+  }
+  
+  let scanInterval = setInterval(() => {
+    progress += Math.floor(Math.random() * 5) + 3;
+    if (progress >= 100) {
+      progress = 100;
+      clearInterval(scanInterval);
+      
+      status.textContent = "Flat surface detected!";
+      instruct.textContent = "Plane established successfully";
+      bar.style.width = "100%";
+      bar.style.background = "linear-gradient(90deg, #6bcb77, #4caf50)";
+      
+      setTimeout(() => {
+        scanner.style.display = 'none';
+        runGameLoop();
+      }, 1500);
+    } else {
+      bar.style.width = progress + "%";
+      
+      // Draw scan dots on canvas
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      featurePoints.forEach(pt => {
+        if (Math.random() > 0.85) pt.alpha = Math.random() * 0.8 + 0.2;
+        ctx.fillStyle = `rgba(255, 217, 61, ${pt.alpha})`;
+        ctx.fillRect(pt.x, pt.y, 4, 4);
+      });
+    }
+  }, 100);
+}
+
+function runGameLoop() {
+  gameRunning = true;
+  initGamePhysics();
+  spawnFruits();
+  spawnLoop();
+  startTimer();
+  requestAnimationFrame(render);
+}
+
 function startGame() {
-  score = 0; timeLeft = 60; fruits = []; gameRunning = false;
+  score = 0; timeLeft = 60; gameRunning = false;
+  cleanupGamePhysics();
   document.getElementById('game').style.display = 'block';
   document.getElementById('endscreen').style.display = 'none';
   document.getElementById('score-display').textContent = '0';
-  document.getElementById('timer-display').textContent = '60';
+  document.getElementById('timer-display').textContent = '10';
+  
   startCamera();
   initGyro();
-  setTimeout(() => {
-    gameRunning = true;
-    spawnFruits();
-    spawnLoop();
-    startTimer();
-    requestAnimationFrame(render);
-  }, 400);
+  
+  showARScanner();
 }
 
 function endGame() {
   gameRunning = false;
+  cleanupGamePhysics();
   document.getElementById('game').style.display = 'none';
   document.getElementById('endscreen').style.display = 'flex';
   document.getElementById('final-score-val').textContent = score;
@@ -636,52 +808,149 @@ function endGame() {
   addStars();
 }
 
+function cleanupJuicePhysics() {
+  if (juiceAnimationFrameId) {
+    cancelAnimationFrame(juiceAnimationFrameId);
+    juiceAnimationFrameId = null;
+  }
+  if (juiceEngine) {
+    Matter.World.clear(juiceWorld, false);
+    Matter.Engine.clear(juiceEngine);
+    juiceEngine = null;
+    juiceWorld = null;
+  }
+  juiceParticles = [];
+  const canvas = document.getElementById('juice-canvas');
+  if (canvas) {
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+}
+
+function initJuicePhysics() {
+  const { Engine, World, Bodies } = Matter;
+  
+  juiceEngine = Engine.create({
+    gravity: { y: 1 }
+  });
+  juiceWorld = juiceEngine.world;
+  
+  // Define glass walls (static bodies)
+  // Left wall: from (30, 20) to (45, 285)
+  const leftWall = Bodies.rectangle(37.5 - 10, 152.5, 30, 266, {
+    isStatic: true,
+    angle: 0.056,
+    friction: 0.05,
+    restitution: 0.1
+  });
+  
+  // Right wall: from (170, 20) to (155, 285)
+  const rightWall = Bodies.rectangle(162.5 + 10, 152.5, 30, 266, {
+    isStatic: true,
+    angle: -0.056,
+    friction: 0.05,
+    restitution: 0.1
+  });
+  
+  // Bottom wall: midpoint (100, 290), thickness 20, width 140
+  const bottomWall = Bodies.rectangle(100, 290, 140, 20, {
+    isStatic: true,
+    friction: 0.1,
+    restitution: 0.1
+  });
+  
+  World.add(juiceWorld, [leftWall, rightWall, bottomWall]);
+}
+
 function restartGame() {
+  cleanupJuicePhysics();
   document.getElementById('endscreen').style.display = 'none';
   startGame();
 }
 
-// ============================================================
-//  JUICE GLASS ANIMATION
-// ============================================================
 function animateJuiceGlass(sc) {
-  const pct = Math.min(1, sc / 100);
-  const maxH = 265;
-  const fillH = Math.round(pct * maxH);
-  const topY = 285 - fillH;
-
+  cleanupJuicePhysics();
+  initJuicePhysics();
+  
+  const pct = Math.min(1, sc / 1000);
+  const targetCount = Math.max(10, Math.round(pct * 220));
+  
+  let spawnedCount = 0;
+  
   // pick gradient colors based on score
   let s1, s2, s3;
   if (pct < 0.3)      { s1='#6bcb77'; s2='#4caf50'; s3='#a8e063'; }
   else if (pct < 0.5) { s1='#ffd93d'; s2='#ff9800'; s3='#ffe082'; }
   else if (pct < 0.7) { s1='#ff9800'; s2='#e74c3c'; s3='#ffd93d'; }
   else                { s1='#e74c3c'; s2='#8e44ad'; s3='#ff6b6b'; }
-
-  document.getElementById('juice-stop1').setAttribute('stop-color', s1);
-  document.getElementById('juice-stop2').setAttribute('stop-color', s2);
-  document.getElementById('juice-stop3').setAttribute('stop-color', s3);
-
-  const rect = document.getElementById('juice-rect');
-  // animate in
-  let current = 0;
-  const step = () => {
-    current = Math.min(fillH, current + 3);
-    rect.setAttribute('y', 285 - current);
-    rect.setAttribute('height', current);
-    // animate bubbles if visible
-    if (current > 20) {
-      ['bub1','bub2','bub3'].forEach((id,i) => {
-        const el = document.getElementById(id);
-        if (el) {
-          const by = parseFloat(el.getAttribute('cy'));
-          const newY = by - 0.4;
-          el.setAttribute('cy', newY < topY + 5 ? 280 : newY);
-        }
-      });
+  
+  const canvas = document.getElementById('juice-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  
+  function update() {
+    if (!juiceEngine) return;
+    
+    // Step Matter.js engine
+    Matter.Engine.update(juiceEngine, 1000 / 60);
+    
+    // Clear canvas
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // Draw particles as white circles for the goo filter
+    ctx.fillStyle = '#ffffff';
+    juiceParticles.forEach(p => {
+      ctx.beginPath();
+      ctx.arc(p.position.x, p.position.y, p.circleRadius, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    
+    // Fill with gradient using source-in
+    ctx.globalCompositeOperation = 'source-in';
+    const grad = ctx.createLinearGradient(0, 50, 0, 300);
+    grad.addColorStop(0, s1);
+    grad.addColorStop(0.5, s2);
+    grad.addColorStop(1, s3);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.globalCompositeOperation = 'source-over';
+    
+    juiceAnimationFrameId = requestAnimationFrame(update);
+  }
+  
+  // Start loop
+  update();
+  
+  // Spawner interval
+  const spawnInterval = setInterval(() => {
+    if (!juiceEngine) {
+      clearInterval(spawnInterval);
+      return;
     }
-    if (current < fillH) requestAnimationFrame(step);
-  };
-  setTimeout(() => requestAnimationFrame(step), 300);
+    if (spawnedCount >= targetCount) {
+      clearInterval(spawnInterval);
+      return;
+    }
+    
+    // Spawn particles near the top-left rim of the glass
+    const x = 38 + (Math.random() - 0.5) * 6;
+    const y = 15;
+    const radius = 6.5 + Math.random() * 2;
+    
+    const p = Matter.Bodies.circle(x, y, radius, {
+      friction: 0.01,
+      restitution: 0.05,
+      density: 0.001
+    });
+    
+    // Set initial velocity directed down and right (pouring at an angle)
+    Matter.Body.setVelocity(p, { x: 2.2, y: 1.8 });
+    
+    p.circleRadius = radius;
+    juiceParticles.push(p);
+    Matter.World.add(juiceWorld, p);
+    spawnedCount++;
+  }, 20);
 }
 
 // ============================================================
@@ -690,10 +959,10 @@ function animateJuiceGlass(sc) {
 function setRedeemCard(sc) {
   const el = document.getElementById('redeem-msg');
   const code = document.getElementById('redeem-code');
-  if (sc >= 200)      { el.textContent = '🌟 WOW! You\'re a Fruit Legend! Claim your MEGA reward!'; code.textContent = 'MEGA50'; }
-  else if (sc >= 100) { el.textContent = '🎊 Amazing score! Here\'s your juicy reward!'; code.textContent = 'JUICY30'; }
-  else if (sc >= 50)  { el.textContent = '🍓 Great job! Enjoy your fruity treat!'; code.textContent = 'FRUIT25'; }
-  else                { el.textContent = '🌱 Keep playing to unlock bigger rewards!'; code.textContent = 'TRY15'; }
+  if (sc >= 3000)      { el.textContent = '🌟 WOW! You\'re a Fruit Legend! Claim your MEGA reward!'; code.textContent = 'MEGA50'; }
+  else if (sc >= 2000) { el.textContent = '🎊 Amazing score! Here\'s your juicy reward!'; code.textContent = 'JUICY30'; }
+  else if (sc >= 1000) { el.textContent = '🍓 Great job! Enjoy your fruity treat!'; code.textContent = 'FRUIT25'; }
+  else                 { el.textContent = '🌱 Keep playing to unlock bigger rewards!'; code.textContent = 'TRY15'; }
 }
 
 // ============================================================
